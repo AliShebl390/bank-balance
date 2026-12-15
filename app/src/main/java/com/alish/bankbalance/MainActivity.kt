@@ -113,6 +113,8 @@ class MainActivity : ComponentActivity() {
         var holdText by remember(tick) { mutableStateOf(hold.toPlainString()) }
         var message by remember { mutableStateOf<String?>(null) }
         var syncing by remember { mutableStateOf(false) }
+        var samples by remember { mutableStateOf<List<Samples.Sample>?>(null) }
+        var scanning by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
 
         Scaffold { pad ->
@@ -179,6 +181,27 @@ class MainActivity : ComponentActivity() {
                 }
 
                 item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = !scanning,
+                            onClick = {
+                                if (!hasSms()) { requestSms(); return@OutlinedButton }
+                                scanning = true
+                                scope.launch {
+                                    val r = withContext(Dispatchers.IO) { runCatching { BankSms.unknownSamples(this@MainActivity) } }
+                                    scanning = false
+                                    samples = r.getOrNull()
+                                    if (r.isFailure) message = "حصلت مشكلة في قراءة الرسايل"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(if (scanning) "جاري البحث…" else "رسايل مش مفهومة") }
+
+                        samples?.let { list -> UnknownSamples(list) { samples = null } }
+                    }
+                }
+
+                item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("آخر العمليات", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         TextButton(enabled = ledger.history.isNotEmpty(), onClick = {
@@ -239,6 +262,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Composable
+    private fun UnknownSamples(list: List<Samples.Sample>, onClose: () -> Unit) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (list.isEmpty()) {
+                    Text("كل رسايل البنك مفهومة، مفيش حاجة ناقصة.")
+                } else {
+                    Text(
+                        "${list.size} نوع رسايل التطبيق مش فاهمها. أرقام الحساب والكارت والأسامي مستخبية. " +
+                            "اضغط نسخ وابعتهم.",
+                        fontWeight = FontWeight.Bold,
+                    )
+                    list.forEachIndexed { i, s ->
+                        Text("${i + 1}) ${s.text}  (×${s.count})", fontSize = 13.sp)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (list.isNotEmpty()) Button(onClick = {
+                        val text = list.mapIndexed { i, s -> "${i + 1}) ${s.text}  (×${s.count})" }.joinToString("\n\n")
+                        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("رسايل البنك", text))
+                        android.widget.Toast.makeText(this@MainActivity, "اتنسخ", android.widget.Toast.LENGTH_SHORT).show()
+                    }) { Text("نسخ") }
+                    OutlinedButton(onClick = onClose) { Text("قفل") }
+                }
+            }
+        }
+    }
     @Composable
     private fun HistoryRow(e: Entry) {
         Column {

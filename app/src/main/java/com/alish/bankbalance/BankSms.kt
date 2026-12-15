@@ -20,6 +20,25 @@ object BankSms {
         return true
     }
 
+    /** Bank messages (not OTP) that no rule understands, masked and grouped by kind. */
+    fun unknownSamples(context: Context): List<Samples.Sample> {
+        val masked = mutableListOf<String>()
+        context.contentResolver.query(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY),
+            "${Telephony.Sms.ADDRESS} LIKE ?",
+            arrayOf("%AlAhly%"),
+            "${Telephony.Sms.DATE} DESC",
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val body = c.getString(1) ?: continue
+                if (!SmsParser.isBankSender(c.getString(0)) || SmsParser.isOtp(body)) continue
+                if (SmsParser.parse(body) == null) masked += Samples.mask(body)
+            }
+        }
+        return Samples.group(masked)
+    }
+
     sealed class SyncResult {
         data class Done(val applied: Int) : SyncResult()
         data object NoBalanceMessage : SyncResult()
