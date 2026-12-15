@@ -32,7 +32,8 @@ object BankSms {
         )?.use { c ->
             while (c.moveToNext()) {
                 val body = c.getString(1) ?: continue
-                if (!SmsParser.isBankSender(c.getString(0)) || SmsParser.isOtp(body)) continue
+                if (!SmsParser.isBankSender(c.getString(0)) || SmsParser.isKnownIgnored(body)) continue
+                if (!SmsParser.looksLikeMoney(body)) continue
                 if (SmsParser.parse(body) == null) masked += Samples.mask(body)
             }
         }

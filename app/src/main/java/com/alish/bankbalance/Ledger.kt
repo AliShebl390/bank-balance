@@ -6,6 +6,8 @@ enum class EntryType(val label: String) {
     OUT("إنستاباي صادر"),
     IN("إنستاباي وارد"),
     CARD("بطاقة"),
+    PAY("دفع لحظي"),
+    REFUND("استرداد"),
     MANUAL("تعديل يدوي"),
 }
 
@@ -33,7 +35,9 @@ data class Ledger(val balance: BigDecimal?, val history: List<Entry>) {
                 val fee = p.fee
                 Entry(time, EntryType.OUT, p.amount, fee, b, b?.subtract(p.amount)?.subtract(fee))
             }
+            is Parsed.PaymentOut -> Entry(time, EntryType.PAY, p.amount, null, b, b?.subtract(p.amount))
             is Parsed.TransferIn -> Entry(time, EntryType.IN, p.amount, null, b, b?.add(p.amount))
+            is Parsed.Refund -> Entry(time, EntryType.REFUND, p.amount, null, b, b?.add(p.amount))
         }
         return push(entry)
     }

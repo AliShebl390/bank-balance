@@ -13,16 +13,28 @@ sealed class Parsed {
         val fee: BigDecimal get() = SmsParser.instaPayFee(amount)
     }
 
+    /**
+     * Instant payment from the account (mobile recharge, merchant). InstaPay has no single
+     * fee for these (it depends on the service, many are free), so only the amount is taken.
+     */
+    data class PaymentOut(val amount: BigDecimal) : Parsed()
+
     /** Money received: no balance in the message, no fee. */
     data class TransferIn(val amount: BigDecimal) : Parsed()
+
+    /** Money returned (card refund or instant-payment refund). */
+    data class Refund(val amount: BigDecimal) : Parsed()
 }
 
 object SmsParser {
-    private val BALANCE = Regex("""المتاح\s*([\d.]+)\s*EGP""")
-    private val PURCHASE = Regex("""تم خصم\s*EGP\s*([\d.]+)""")
-    private val AMOUNT = Regex("""بمبلغ\s*([\d.]+)""")
-    private val ADDED = Regex("""تم\s+[إا]ضافة""")
+    private val BALANCE = Regex("""المتاح\s*([\d.]+)""")
+    private val PURCHASE = Regex("""تم خصم\s*(?:EGP\s*)?([\d.]+)""")
+    private val BI_AMOUNT = Regex("""بمبلغ\s*([\d.]+)""")
+    private val MABLAGH = Regex("""مبلغ\s*([\d.]+)""")
+    private val EGP_AMOUNT = Regex("""([\d.]+)\s*(?:EGP|جم|جنيه)""")
+    private val ADDED = Regex("""تم\s+[إا]ضاف[ةه]|[أا]ضيف\s+لحسابكم""")
     private val THOUSANDS = Regex("""(?<=\d)[,٬](?=\d)""")
+    private val MONEY_HINT = Regex("""مبلغ|EGP|جم|USD|المتاح""")
 
     private val FEE_RATE = BigDecimal("0.001")
     private val MIN_FEE = BigDecimal("0.50")
@@ -32,6 +44,16 @@ object SmsParser {
 
     /** "كود" also covers "الكود". */
     fun isOtp(text: String): Boolean = text.contains("كود") || text.contains("OTP", ignoreCase = true)
+
+    /**
+     * Messages ignored on purpose: OTP, declined transactions (their "المتاح" is a usage
+     * limit, not the balance) and anything in US dollars (a different account).
+     */
+    fun isKnownIgnored(raw: String): Boolean =
+        isOtp(raw) || raw.contains("لعدم إتمام") || raw.contains("لعدم اتمام") || raw.contains("USD")
+
+    /** Ignored message that still mentions money: worth showing in "unknown messages". */
+    fun looksLikeMoney(raw: String): Boolean = MONEY_HINT.containsMatchIn(normalize(raw))
 
     /** Arabic-Indic digits to 0-9, Arabic decimal mark to ".", thousands commas removed. */
     fun normalize(text: String): String {
@@ -51,17 +73,25 @@ object SmsParser {
 
     /** Null means: ignore this message. */
     fun parse(raw: String): Parsed? {
-        if (isOtp(raw)) return null
+        if (isKnownIgnored(raw)) return null
         val text = normalize(raw)
         if (text.contains("المتاح")) {
             val balance = number(BALANCE, text) ?: return null
             return Parsed.Card(balance, number(PURCHASE, text))
         }
         if (text.contains("تحويل لحظي من حسابكم")) {
-            return number(AMOUNT, text)?.let { Parsed.TransferOut(it) }
+            return number(BI_AMOUNT, text)?.let { Parsed.TransferOut(it) }
+        }
+        // Refund first: refund messages also say "الذي تم خصمه".
+        if (text.contains("تم رد")) {
+            return number(MABLAGH, text)?.let { Parsed.Refund(it) }
+        }
+        if (text.contains("تم خصم") && text.contains("لحظي")) {
+            return number(MABLAGH, text)?.let { Parsed.PaymentOut(it) }
         }
         if (ADDED.containsMatchIn(text)) {
-            return number(AMOUNT, text)?.let { Parsed.TransferIn(it) }
+            // Some "added" messages carry no amount: nothing to do with those.
+            return (number(BI_AMOUNT, text) ?: number(EGP_AMOUNT, text))?.let { Parsed.TransferIn(it) }
         }
         return null
     }
