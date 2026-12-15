@@ -12,22 +12,22 @@ class MoreMessagesTest {
     private fun bd(s: String) = BigDecimal(s)
 
     @Test fun oldCardFormat() = assertEquals(
-        Parsed.Card(bd("427.73"), bd("154.93")),
+        Parsed.Card(bd("427.73"), bd("154.93"), "Uber Cai"),
         SmsParser.parse("تم خصم 154.93EGP من بطاقة الخصم المباشر رقم XXXX عند Uber Cai يوم 01/05 الساعه 04:00 المتاح 427.73 للمزيد إتصل ب 19623"),
     )
 
     @Test fun instantPaymentOut() = assertEquals(
-        Parsed.PaymentOut(bd("14.29")),
+        Parsed.PaymentOut(bd("14.29"), "Mobile Recharge"),
         SmsParser.parse("تم خصم مبلغ 14.29 جم لحظيا باستخدام (شبكة المدفوعات اللحظية) من حسابكم رقم XXXX عند Mobile Recharge يوم 04-29 الساعة12:22 مرجع التاجر XXXX للمزيد اتصل بـ 19623."),
     )
 
     @Test fun cardRefund() = assertEquals(
-        Parsed.Refund(bd("399.00")),
+        Parsed.Refund(bd("399.00"), "FAWRY*SHOP CAIRO C"),
         SmsParser.parse("تم رد مبلغ 399.00EGP لبطاقه الخصم المباشر رقم XXXX الساعه 19:59 يوم 08/04 الذي تم خصمه من FAWRY*SHOP CAIRO C"),
     )
 
     @Test fun instantRefund() = assertEquals(
-        Parsed.Refund(bd("21.43")),
+        Parsed.Refund(bd("21.43"), "InstaPay top-up"),
         SmsParser.parse("تم رد مبلغ 21.43 جم لحظيا باستخدام شبكة المدفوعات اللحظية لحسابكم رقم XXXX الذى تم خصمه عند InstaPay top-up يوم 09-21 الساعة 21:25 رقم مرجعي XXXX للمزيد اتصل بـ 19623."),
     )
 
@@ -62,8 +62,8 @@ class MoreMessagesTest {
 
     @Test fun ledgerWithNewTypes() {
         var l = Ledger(bd("1000"), emptyList())
-        l = l.apply(Parsed.PaymentOut(bd("14.29")), 1)
-        l = l.apply(Parsed.Refund(bd("21.43")), 2)
+        l = l.apply(Parsed.PaymentOut(bd("14.29"), "Mobile Recharge"), 1)
+        l = l.apply(Parsed.Refund(bd("21.43"), "InstaPay top-up"), 2)
         assertEquals(0, bd("1007.14").compareTo(l.balance))
         assertEquals(EntryType.REFUND, l.history.first().type)
         l = l.undo()

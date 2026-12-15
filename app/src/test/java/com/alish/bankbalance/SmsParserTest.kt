@@ -23,8 +23,8 @@ class SmsParserTest {
     @Test fun transferOut() = assertEquals(Parsed.TransferOut(bd("300.00")), SmsParser.parse(B))
 
     @Test fun cardPurchase() {
-        assertEquals(Parsed.Card(bd("63534.87"), bd("264.5")), SmsParser.parse(C))
-        assertEquals(Parsed.Card(bd("63339.37"), bd("195.5")), SmsParser.parse(D))
+        assertEquals(Parsed.Card(bd("63534.87"), bd("264.5"), "MERCHANT"), SmsParser.parse(C))
+        assertEquals(Parsed.Card(bd("63339.37"), bd("195.5"), "MERCHANT"), SmsParser.parse(D))
     }
 
     @Test fun otpIgnored() {

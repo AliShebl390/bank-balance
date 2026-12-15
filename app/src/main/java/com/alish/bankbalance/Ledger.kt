@@ -14,6 +14,8 @@ enum class EntryType(val label: String) {
 /**
  * One handled message (or manual correction). [balanceAfter] is null when the balance
  * was not known yet, so the entry is kept for history but changed nothing.
+ * [diff] (card messages only): real balance minus what the app expected. Not zero means
+ * a message was missed or a fee wasn't counted.
  */
 data class Entry(
     val time: Long,
@@ -22,25 +24,14 @@ data class Entry(
     val fee: BigDecimal?,
     val balanceBefore: BigDecimal?,
     val balanceAfter: BigDecimal?,
+    val note: String? = null,
+    val diff: BigDecimal? = null,
 )
 
 /** Current balance plus history, newest first. Immutable: every change returns a new Ledger. */
 data class Ledger(val balance: BigDecimal?, val history: List<Entry>) {
 
-    fun apply(p: Parsed, time: Long): Ledger {
-        val b = balance
-        val entry = when (p) {
-            is Parsed.Card -> Entry(time, EntryType.CARD, p.purchase, null, b, p.balance)
-            is Parsed.TransferOut -> {
-                val fee = p.fee
-                Entry(time, EntryType.OUT, p.amount, fee, b, b?.subtract(p.amount)?.subtract(fee))
-            }
-            is Parsed.PaymentOut -> Entry(time, EntryType.PAY, p.amount, null, b, b?.subtract(p.amount))
-            is Parsed.TransferIn -> Entry(time, EntryType.IN, p.amount, null, b, b?.add(p.amount))
-            is Parsed.Refund -> Entry(time, EntryType.REFUND, p.amount, null, b, b?.add(p.amount))
-        }
-        return push(entry)
-    }
+    fun apply(p: Parsed, time: Long): Ledger = push(entryFor(p, time, balance))
 
     fun setManual(value: BigDecimal, time: Long): Ledger =
         push(Entry(time, EntryType.MANUAL, null, null, balance, value))
@@ -57,5 +48,20 @@ data class Ledger(val balance: BigDecimal?, val history: List<Entry>) {
     companion object {
         const val MAX_HISTORY = 50
         val EMPTY = Ledger(null, emptyList())
+
+        fun entryFor(p: Parsed, time: Long, b: BigDecimal?): Entry = when (p) {
+            is Parsed.Card -> {
+                val diff = b?.let { p.balance.subtract(it.subtract(p.purchase ?: BigDecimal.ZERO)) }
+                    ?.takeIf { it.signum() != 0 }
+                Entry(time, EntryType.CARD, p.purchase, null, b, p.balance, p.merchant, diff)
+            }
+            is Parsed.TransferOut -> {
+                val fee = p.fee
+                Entry(time, EntryType.OUT, p.amount, fee, b, b?.subtract(p.amount)?.subtract(fee))
+            }
+            is Parsed.PaymentOut -> Entry(time, EntryType.PAY, p.amount, null, b, b?.subtract(p.amount), p.merchant)
+            is Parsed.TransferIn -> Entry(time, EntryType.IN, p.amount, null, b, b?.add(p.amount))
+            is Parsed.Refund -> Entry(time, EntryType.REFUND, p.amount, null, b, b?.add(p.amount), p.merchant)
+        }
     }
 }

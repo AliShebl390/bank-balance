@@ -6,7 +6,7 @@ import java.math.RoundingMode
 /** What a bank SMS means. Only the parsed numbers are kept, never the message text. */
 sealed class Parsed {
     /** Card purchase: the message carries the real balance after it. */
-    data class Card(val balance: BigDecimal, val purchase: BigDecimal?) : Parsed()
+    data class Card(val balance: BigDecimal, val purchase: BigDecimal?, val merchant: String? = null) : Parsed()
 
     /** InstaPay transfer out: no balance in the message, a fee is charged. */
     data class TransferOut(val amount: BigDecimal) : Parsed() {
@@ -17,13 +17,13 @@ sealed class Parsed {
      * Instant payment from the account (mobile recharge, merchant). InstaPay has no single
      * fee for these (it depends on the service, many are free), so only the amount is taken.
      */
-    data class PaymentOut(val amount: BigDecimal) : Parsed()
+    data class PaymentOut(val amount: BigDecimal, val merchant: String? = null) : Parsed()
 
     /** Money received: no balance in the message, no fee. */
     data class TransferIn(val amount: BigDecimal) : Parsed()
 
     /** Money returned (card refund or instant-payment refund). */
-    data class Refund(val amount: BigDecimal) : Parsed()
+    data class Refund(val amount: BigDecimal, val merchant: String? = null) : Parsed()
 }
 
 object SmsParser {
@@ -35,6 +35,8 @@ object SmsParser {
     private val ADDED = Regex("""تم\s+[إا]ضاف[ةه]|[أا]ضيف\s+لحسابكم""")
     private val THOUSANDS = Regex("""(?<=\d)[,٬](?=\d)""")
     private val MONEY_HINT = Regex("""مبلغ|EGP|جم|USD|المتاح""")
+    private val AT_MERCHANT = Regex("""عند\s+(.+?)\s+(?:يوم|الساعة|الساعه|مرجع|رقم)""")
+    private val REFUND_FROM = Regex("""تم خصمه\s+(?:من|عند)\s+(.+?)(?:\s+يوم|\s+الساعة|\s+الساعه|\s+رقم|\s+للمزيد|$)""")
 
     private val FEE_RATE = BigDecimal("0.001")
     private val MIN_FEE = BigDecimal("0.50")
@@ -77,17 +79,17 @@ object SmsParser {
         val text = normalize(raw)
         if (text.contains("المتاح")) {
             val balance = number(BALANCE, text) ?: return null
-            return Parsed.Card(balance, number(PURCHASE, text))
+            return Parsed.Card(balance, number(PURCHASE, text), merchant(AT_MERCHANT, text))
         }
         if (text.contains("تحويل لحظي من حسابكم")) {
             return number(BI_AMOUNT, text)?.let { Parsed.TransferOut(it) }
         }
         // Refund first: refund messages also say "الذي تم خصمه".
         if (text.contains("تم رد")) {
-            return number(MABLAGH, text)?.let { Parsed.Refund(it) }
+            return number(MABLAGH, text)?.let { Parsed.Refund(it, merchant(REFUND_FROM, text) ?: merchant(AT_MERCHANT, text)) }
         }
         if (text.contains("تم خصم") && text.contains("لحظي")) {
-            return number(MABLAGH, text)?.let { Parsed.PaymentOut(it) }
+            return number(MABLAGH, text)?.let { Parsed.PaymentOut(it, merchant(AT_MERCHANT, text)) }
         }
         if (ADDED.containsMatchIn(text)) {
             // Some "added" messages carry no amount: nothing to do with those.
@@ -106,4 +108,8 @@ object SmsParser {
 
     private fun number(regex: Regex, text: String): BigDecimal? =
         regex.find(text)?.groupValues?.get(1)?.trim('.')?.toBigDecimalOrNull()
+
+    /** Shop or service name ("Uber Cai", "Mobile Recharge"), never a person or account. */
+    private fun merchant(regex: Regex, text: String): String? =
+        regex.find(text)?.groupValues?.get(1)?.trim()?.take(40)?.takeIf { it.isNotEmpty() }
 }

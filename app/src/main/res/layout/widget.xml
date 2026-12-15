@@ -28,6 +28,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="start"
+            android:textDirection="rtl"
             android:maxLines="1"
             android:text="المتاح بعد الحجز"
             android:textColor="#CCFFFFFF"
@@ -38,6 +39,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="start"
+            android:textDirection="rtl"
             android:maxLines="1"
             android:textColor="#FFFFFF"
             android:textSize="30sp"
@@ -48,10 +50,23 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="start"
+            android:textDirection="rtl"
             android:maxLines="1"
             android:ellipsize="end"
             android:textColor="#E6FFFFFF"
             android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/daily"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="start"
+            android:textDirection="rtl"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textColor="#E6FFFFFF"
+            android:textSize="12sp"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/updated"
@@ -59,6 +74,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
             android:gravity="start"
+            android:textDirection="rtl"
             android:maxLines="1"
             android:textColor="#99FFFFFF"
             android:textSize="11sp" />

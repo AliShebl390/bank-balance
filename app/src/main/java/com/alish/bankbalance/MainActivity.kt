@@ -1,12 +1,16 @@
 package com.alish.bankbalance
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -39,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,6 +63,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.math.BigDecimal
 
 class MainActivity : ComponentActivity() {
     private lateinit var store: Store
@@ -67,11 +75,18 @@ class MainActivity : ComponentActivity() {
         permAsked = true
         tick++
     }
+    private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
 
     private fun hasSms(): Boolean = listOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
         .all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
 
     private fun requestSms() = askSms.launch(arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS))
+
+    private fun requestNotifyIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -104,13 +119,19 @@ class MainActivity : ComponentActivity() {
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
     )
 
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
+    private class HoldRow(name: String, amount: String) {
+        var name by mutableStateOf(name)
+        var amount by mutableStateOf(amount)
+    }
+
     @Composable
     private fun Screen(tick: Int) {
         val ledger = remember(tick) { store.ledger() }
         val hold = remember(tick) { store.hold }
         val granted = remember(tick) { hasSms() }
-        var balanceText by remember(tick) { mutableStateOf(ledger.balance?.toPlainString() ?: "") }
-        var holdText by remember(tick) { mutableStateOf(hold.toPlainString()) }
+        val totals = remember(tick) { store.totals() }
         var message by remember { mutableStateOf<String?>(null) }
         var syncing by remember { mutableStateOf(false) }
         var samples by remember { mutableStateOf<List<Samples.Sample>?>(null) }
@@ -120,7 +141,7 @@ class MainActivity : ComponentActivity() {
         Scaffold { pad ->
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(pad),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item { Text("رصيدي", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
@@ -131,33 +152,6 @@ class MainActivity : ComponentActivity() {
 
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = balanceText, onValueChange = { balanceText = it },
-                            label = { Text("الرصيد الحالي") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = holdText, onValueChange = { holdText = it },
-                            label = { Text("المبلغ المحجوز") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Button(onClick = {
-                            val newHold = SmsParser.parseNumber(holdText)
-                            val newBalance = if (balanceText.isBlank()) null else SmsParser.parseNumber(balanceText)
-                            if (newHold == null || newHold.signum() < 0 || (balanceText.isNotBlank() && newBalance == null)) {
-                                message = "اكتب رقم صحيح"
-                                return@Button
-                            }
-                            store.hold = newHold
-                            if (newBalance != null && (ledger.balance == null || newBalance.compareTo(ledger.balance) != 0)) {
-                                store.save(ledger.setManual(newBalance, System.currentTimeMillis()))
-                            }
-                            BalanceWidget.updateAll(this@MainActivity)
-                            message = "اتحفظ"
-                        }, modifier = Modifier.fillMaxWidth()) { Text("حفظ") }
-
                         OutlinedButton(
                             enabled = !syncing,
                             onClick = {
@@ -176,12 +170,6 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(if (syncing) "جاري المزامنة…" else "مزامنة من الرسايل") }
 
-                        message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-                    }
-                }
-
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             enabled = !scanning,
                             onClick = {
@@ -197,16 +185,20 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(if (scanning) "جاري البحث…" else "رسايل مش مفهومة") }
 
+                        message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
                         samples?.let { list -> UnknownSamples(list) { samples = null } }
                     }
                 }
+
+                item { MonthSummary(totals) }
+
+                item { SettingsSection(tick, ledger) { message = it } }
 
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("آخر العمليات", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         TextButton(enabled = ledger.history.isNotEmpty(), onClick = {
-                            store.save(ledger.undo())
-                            BalanceWidget.updateAll(this@MainActivity)
+                            BankSms.undo(this@MainActivity)
                             message = "اتلغت آخر عملية"
                         }) { Text("تراجع عن آخر عملية") }
                     }
@@ -219,7 +211,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Summary(ledger: Ledger, hold: java.math.BigDecimal) {
+    private fun Summary(ledger: Ledger, hold: BigDecimal) {
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
             modifier = Modifier.fillMaxWidth(),
@@ -229,14 +221,128 @@ class MainActivity : ComponentActivity() {
                 if (b == null) {
                     Text("في انتظار رسالة البنك", fontSize = 18.sp)
                 } else {
+                    val available = b.subtract(hold)
                     Text("المتاح بعد الحجز", fontSize = 14.sp)
-                    Text(Money.full(b.subtract(hold)), fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                    Text(Money.full(available), fontSize = 34.sp, fontWeight = FontWeight.Bold)
                     Text("الرصيد ${Money.full(b)} · محجوز ${Money.short(hold)}", fontSize = 14.sp)
+                    Allowance.compute(available, store.salaryDay)?.let {
+                        Text("تقدر تصرف ${Money.full(it.perDay)} في اليوم · ${it.daysLeft} يوم للمرتب", fontSize = 14.sp)
+                    }
                 }
                 val t = store.lastUpdate
                 if (t > 0) Text("آخر تحديث ${Money.time(t)}", fontSize = 12.sp, color = Color.Gray)
             }
         }
+    }
+
+    @Composable
+    private fun MonthSummary(totals: Map<String, MonthTotals>) {
+        val now = System.currentTimeMillis()
+        val thisMonth = Totals.monthKey(now)
+        val cal = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MONTH, -1) }
+        val lastMonth = Totals.monthKey(cal.timeInMillis)
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("ملخص الشهر", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                if (totals.isEmpty()) {
+                    Text("اضغط \"مزامنة من الرسايل\" عشان يتحسب من رسايلك القديمة.", color = Color.Gray)
+                }
+                for (key in listOf(thisMonth, lastMonth)) {
+                    val t = totals[key] ?: continue
+                    Column {
+                        Text(Totals.monthName(key), fontWeight = FontWeight.Bold)
+                        Text("صرفت ${Money.full(t.spent)} · دخلك ${Money.full(t.received)}", fontSize = 15.sp)
+                        Text(
+                            "بالكارت ${Money.full(t.card)} · دفع لحظي ${Money.full(t.pay)} · " +
+                                "تحويلات ${Money.full(t.out)} · رسوم ${Money.full(t.fees)} · استرداد ${Money.full(t.refunds)}",
+                            fontSize = 13.sp, color = Color.Gray,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun SettingsSection(tick: Int, ledger: Ledger, say: (String) -> Unit) {
+        var balanceText by remember(tick) { mutableStateOf(ledger.balance?.toPlainString() ?: "") }
+        val holds = remember(tick) {
+            mutableStateListOf<HoldRow>().apply { store.holds().forEach { add(HoldRow(it.name, it.amount.toPlainString())) } }
+        }
+        var salaryText by remember(tick) { mutableStateOf(store.salaryDay.takeIf { it > 0 }?.toString() ?: "") }
+        var alertText by remember(tick) { mutableStateOf(store.alertBelow?.toPlainString() ?: "") }
+        val hide = remember(tick) { store.hideOnWidget }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("الإعدادات", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                NumberField(balanceText, { balanceText = it }, "الرصيد الحالي (لو عايز تصلحه)")
+
+                Text("الحجوزات", fontWeight = FontWeight.Bold)
+                holds.forEachIndexed { i, h ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = h.name, onValueChange = { h.name = it }, label = { Text("الاسم") },
+                            singleLine = true, modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = h.amount, onValueChange = { h.amount = it }, label = { Text("المبلغ") },
+                            singleLine = true, modifier = Modifier.weight(1f),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        )
+                        TextButton(onClick = { holds.removeAt(i) }) { Text("حذف") }
+                    }
+                }
+                TextButton(onClick = { holds.add(HoldRow("", "")) }) { Text("+ إضافة حجز") }
+
+                NumberField(salaryText, { salaryText = it }, "يوم المرتب (1-31)", KeyboardType.Number)
+                NumberField(alertText, { alertText = it }, "نبهني لو المتاح نزل تحت")
+
+                Button(onClick = {
+                    val newBalance = if (balanceText.isBlank()) null else SmsParser.parseNumber(balanceText)
+                    val newHolds = holds.filter { it.name.isNotBlank() || it.amount.isNotBlank() }.map { row ->
+                        Hold(row.name.trim().ifEmpty { "حجز" }, SmsParser.parseNumber(row.amount) ?: BigDecimal("-1"))
+                    }
+                    val salary = if (salaryText.isBlank()) 0 else SmsParser.normalize(salaryText.trim()).toIntOrNull() ?: -1
+                    val alert = if (alertText.isBlank()) null else SmsParser.parseNumber(alertText)
+                    when {
+                        balanceText.isNotBlank() && newBalance == null -> say("الرصيد: اكتب رقم صحيح")
+                        newHolds.any { it.amount.signum() < 0 } -> say("الحجوزات: اكتب مبلغ صحيح")
+                        salary !in 0..31 -> say("يوم المرتب: من 1 لـ 31")
+                        alertText.isNotBlank() && alert == null -> say("التنبيه: اكتب رقم صحيح")
+                        else -> {
+                            store.setHolds(newHolds)
+                            store.salaryDay = salary
+                            store.alertBelow = alert
+                            if (newBalance != null) BankSms.setBalance(this@MainActivity, newBalance)
+                            if (alert != null) requestNotifyIfNeeded()
+                            BalanceWidget.updateAll(this@MainActivity)
+                            say("اتحفظ")
+                        }
+                    }
+                }, modifier = Modifier.fillMaxWidth()) { Text("حفظ") }
+
+                HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("إخفاء الرقم في الويدجت")
+                        Text("اضغط على الرقم في الويدجت عشان يظهر شوية ويستخبى تاني", fontSize = 12.sp, color = Color.Gray)
+                    }
+                    Switch(checked = hide, onCheckedChange = {
+                        store.hideOnWidget = it
+                        BalanceWidget.updateAll(this@MainActivity)
+                    })
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun NumberField(value: String, onChange: (String) -> Unit, label: String, type: KeyboardType = KeyboardType.Decimal) {
+        OutlinedTextField(
+            value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = type), modifier = Modifier.fillMaxWidth(),
+        )
     }
 
     @Composable
@@ -267,34 +373,35 @@ class MainActivity : ComponentActivity() {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (list.isEmpty()) {
-                    Text("كل رسايل البنك مفهومة، مفيش حاجة ناقصة.")
+                    Text("كل رسايل البنك اللي فيها فلوس مفهومة، مفيش حاجة ناقصة.")
                 } else {
                     Text(
                         "${list.size} نوع رسايل التطبيق مش فاهمها. أرقام الحساب والكارت والأسامي مستخبية. " +
                             "اضغط نسخ وابعتهم.",
                         fontWeight = FontWeight.Bold,
                     )
-                    list.forEachIndexed { i, s ->
-                        Text("${i + 1}) ${s.text}  (×${s.count})", fontSize = 13.sp)
-                    }
+                    list.forEachIndexed { i, s -> Text("${i + 1}) ${s.text}  (×${s.count})", fontSize = 13.sp) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (list.isNotEmpty()) Button(onClick = {
                         val text = list.mapIndexed { i, s -> "${i + 1}) ${s.text}  (×${s.count})" }.joinToString("\n\n")
-                        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("رسايل البنك", text))
-                        android.widget.Toast.makeText(this@MainActivity, "اتنسخ", android.widget.Toast.LENGTH_SHORT).show()
+                        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("رسايل البنك", text))
+                        toast("اتنسخ")
                     }) { Text("نسخ") }
                     OutlinedButton(onClick = onClose) { Text("قفل") }
                 }
             }
         }
     }
+
     @Composable
     private fun HistoryRow(e: Entry) {
         Column {
             Row(Modifier.fillMaxWidth()) {
-                Text(e.type.label, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(
+                    e.type.label + (e.note?.let { " · $it" } ?: ""),
+                    fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
+                )
                 Text(Money.time(e.time), fontSize = 12.sp, color = Color.Gray)
             }
             val parts = buildList {
@@ -303,6 +410,12 @@ class MainActivity : ComponentActivity() {
                 add(e.balanceAfter?.let { "الرصيد بعدها ${Money.full(it)}" } ?: "الرصيد مش معروف لسه")
             }
             Text(parts.joinToString(" · "), fontSize = 14.sp)
+            e.diff?.let {
+                Text(
+                    "فرق ${Money.full(it)} عن حساب التطبيق (رسالة فاتت أو رسوم مش محسوبة) — الرصيد اتصلح",
+                    fontSize = 13.sp, color = MaterialTheme.colorScheme.error,
+                )
+            }
             Spacer(Modifier.height(8.dp))
             HorizontalDivider()
         }

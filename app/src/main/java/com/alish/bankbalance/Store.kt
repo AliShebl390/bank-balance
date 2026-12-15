@@ -7,16 +7,55 @@ import org.json.JSONObject
 import java.math.BigDecimal
 import java.security.MessageDigest
 
+/** A named amount set aside (rent, savings…). The widget subtracts the sum of all holds. */
+data class Hold(val name: String, val amount: BigDecimal)
+
 /**
- * Saved state: balance, hold, last update time, history and short hashes of handled
+ * Saved state: balance, holds, settings, history, monthly totals and short hashes of handled
  * messages (so the same SMS is never counted twice). No message text is stored.
  */
 class Store(context: Context) {
     val prefs: SharedPreferences = context.applicationContext.getSharedPreferences("data", Context.MODE_PRIVATE)
 
-    var hold: BigDecimal
-        get() = prefs.getString(K_HOLD, null)?.toBigDecimalOrNull() ?: DEFAULT_HOLD
-        set(v) { prefs.edit().putString(K_HOLD, v.toPlainString()).commit() }
+    fun holds(): List<Hold> {
+        val json = prefs.getString(K_HOLDS, null)
+            ?: return listOf(Hold("الحجز", prefs.getString(K_HOLD_OLD, null)?.toBigDecimalOrNull() ?: DEFAULT_HOLD))
+        val arr = JSONArray(json)
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.getJSONObject(i)
+            o.getString("a").toBigDecimalOrNull()?.let { Hold(o.optString("n"), it) }
+        }
+    }
+
+    fun setHolds(list: List<Hold>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("n", it.name).put("a", it.amount.toPlainString())) }
+        prefs.edit().putString(K_HOLDS, arr.toString()).commit()
+    }
+
+    /** Sum of all holds. */
+    val hold: BigDecimal get() = holds().fold(BigDecimal.ZERO) { s, h -> s.add(h.amount) }
+
+    fun available(): BigDecimal? = ledger().balance?.subtract(hold)
+
+    /** Day of month the salary arrives, 0 = not set. */
+    var salaryDay: Int
+        get() = prefs.getInt(K_SALARY_DAY, 0)
+        set(v) { prefs.edit().putInt(K_SALARY_DAY, v).commit() }
+
+    /** Notify when "available after hold" drops below this. Null = off. */
+    var alertBelow: BigDecimal?
+        get() = prefs.getString(K_ALERT, null)?.toBigDecimalOrNull()
+        set(v) { prefs.edit().apply { if (v == null) remove(K_ALERT) else putString(K_ALERT, v.toPlainString()) }.commit() }
+
+    var hideOnWidget: Boolean
+        get() = prefs.getBoolean(K_HIDE, false)
+        set(v) { prefs.edit().putBoolean(K_HIDE, v).putBoolean(K_REVEALED, false).commit() }
+
+    /** Widget number shown for a moment after a tap (only matters when hidden). */
+    var revealed: Boolean
+        get() = prefs.getBoolean(K_REVEALED, false)
+        set(v) { prefs.edit().putBoolean(K_REVEALED, v).commit() }
 
     val lastUpdate: Long get() = prefs.getLong(K_UPDATED, 0L)
 
@@ -32,12 +71,28 @@ class Store(context: Context) {
                 fee = o.dec("f"),
                 balanceBefore = o.dec("b0"),
                 balanceAfter = o.dec("b1"),
+                note = if (o.has("n")) o.getString("n") else null,
+                diff = o.dec("d"),
             )
         }
         return Ledger(balance, list)
     }
 
-    fun save(ledger: Ledger, seenKeys: Collection<String> = emptyList(), replaceSeen: Boolean = false) {
+    fun totals(): Map<String, MonthTotals> {
+        val o = JSONObject(prefs.getString(K_TOTALS, "{}"))
+        return o.keys().asSequence().associateWith { k ->
+            val m = o.getJSONObject(k)
+            fun d(key: String) = m.dec(key) ?: BigDecimal.ZERO
+            MonthTotals(d("card"), d("pay"), d("out"), d("fees"), d("in"), d("ref"))
+        }
+    }
+
+    fun save(
+        ledger: Ledger,
+        seenKeys: Collection<String> = emptyList(),
+        replaceSeen: Boolean = false,
+        totals: Map<String, MonthTotals>? = null,
+    ) {
         val arr = JSONArray()
         for (e in ledger.history) {
             arr.put(JSONObject().apply {
@@ -47,6 +102,8 @@ class Store(context: Context) {
                 e.fee?.let { put("f", it.toPlainString()) }
                 e.balanceBefore?.let { put("b0", it.toPlainString()) }
                 e.balanceAfter?.let { put("b1", it.toPlainString()) }
+                e.note?.let { put("n", it) }
+                e.diff?.let { put("d", it.toPlainString()) }
             })
         }
         val seen = (if (replaceSeen) emptyList() else seen()) + seenKeys
@@ -55,7 +112,19 @@ class Store(context: Context) {
             .putString(K_HISTORY, arr.toString())
             .putString(K_SEEN, JSONArray(seen.takeLast(MAX_SEEN)).toString())
             .putLong(K_UPDATED, System.currentTimeMillis())
+            .apply { if (totals != null) putString(K_TOTALS, totalsJson(totals)) }
             .commit()
+    }
+
+    private fun totalsJson(map: Map<String, MonthTotals>): String {
+        val o = JSONObject()
+        for ((k, t) in map) {
+            o.put(k, JSONObject()
+                .put("card", t.card.toPlainString()).put("pay", t.pay.toPlainString())
+                .put("out", t.out.toPlainString()).put("fees", t.fees.toPlainString())
+                .put("in", t.received.toPlainString()).put("ref", t.refunds.toPlainString()))
+        }
+        return o.toString()
     }
 
     fun seen(): List<String> {
@@ -67,11 +136,17 @@ class Store(context: Context) {
 
     companion object {
         private const val K_BALANCE = "balance"
-        private const val K_HOLD = "hold"
+        private const val K_HOLD_OLD = "hold"
+        private const val K_HOLDS = "holds"
+        private const val K_SALARY_DAY = "salary_day"
+        private const val K_ALERT = "alert_below"
+        private const val K_HIDE = "hide_widget"
+        private const val K_REVEALED = "revealed"
         private const val K_UPDATED = "updated"
         private const val K_HISTORY = "history"
+        private const val K_TOTALS = "totals"
         private const val K_SEEN = "seen"
-        private const val MAX_SEEN = 200
+        private const val MAX_SEEN = 400
         val DEFAULT_HOLD = BigDecimal("40000")
 
         /** One-way short hash of a message, only to recognise it again. */
