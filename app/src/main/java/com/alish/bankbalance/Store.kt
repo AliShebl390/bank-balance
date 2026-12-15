@@ -59,6 +59,52 @@ class Store(context: Context) {
 
     val lastUpdate: Long get() = prefs.getLong(K_UPDATED, 0L)
 
+    /** Ask for fingerprint / screen lock when opening the app. */
+    var lockEnabled: Boolean
+        get() = prefs.getBoolean(K_LOCK, false)
+        set(v) { prefs.edit().putBoolean(K_LOCK, v).commit() }
+
+    /** Shops the user moved to another category (key: [Categories.key]). */
+    fun categoryOverrides(): Map<String, Category> {
+        val o = JSONObject(prefs.getString(K_CATS, "{}"))
+        return o.keys().asSequence().mapNotNull { k -> runCatching { k to Category.valueOf(o.getString(k)) }.getOrNull() }.toMap()
+    }
+
+    fun setCategory(merchant: String, category: Category) {
+        val o = JSONObject(prefs.getString(K_CATS, "{}"))
+        o.put(Categories.key(merchant), category.name)
+        prefs.edit().putString(K_CATS, o.toString()).commit()
+    }
+
+    /** Everything the app saved, as JSON (no message text is ever saved, so none is in here). */
+    fun exportJson(): String {
+        val data = JSONObject()
+        for ((k, v) in prefs.all) {
+            if (k == K_REVEALED) continue
+            val t = when (v) { is String -> "s"; is Int -> "i"; is Long -> "l"; is Boolean -> "b"; else -> continue }
+            data.put(k, JSONObject().put("t", t).put("v", v))
+        }
+        return JSONObject().put("app", BACKUP_APP).put("version", 1).put("data", data).toString(2)
+    }
+
+    /** Replaces all saved data with a backup. Returns false (and changes nothing) if the file isn't one. */
+    fun importJson(text: String): Boolean {
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: return false
+        if (root.optString("app") != BACKUP_APP) return false
+        val data = root.optJSONObject("data") ?: return false
+        val edit = prefs.edit().clear()
+        for (k in data.keys()) {
+            val o = data.getJSONObject(k)
+            when (o.getString("t")) {
+                "s" -> edit.putString(k, o.getString("v"))
+                "i" -> edit.putInt(k, o.getInt("v"))
+                "l" -> edit.putLong(k, o.getLong("v"))
+                "b" -> edit.putBoolean(k, o.getBoolean("v"))
+            }
+        }
+        return edit.commit()
+    }
+
     fun ledger(): Ledger {
         val balance = prefs.getString(K_BALANCE, null)?.toBigDecimalOrNull()
         val arr = JSONArray(prefs.getString(K_HISTORY, "[]"))
@@ -83,7 +129,9 @@ class Store(context: Context) {
         return o.keys().asSequence().associateWith { k ->
             val m = o.getJSONObject(k)
             fun d(key: String) = m.dec(key) ?: BigDecimal.ZERO
-            MonthTotals(d("card"), d("pay"), d("out"), d("fees"), d("in"), d("ref"))
+            val mo = m.optJSONObject("m") ?: JSONObject()
+            val shops = mo.keys().asSequence().associateWith { BigDecimal(mo.getString(it)) }
+            MonthTotals(d("card"), d("pay"), d("out"), d("fees"), d("in"), d("ref"), shops)
         }
     }
 
@@ -122,7 +170,8 @@ class Store(context: Context) {
             o.put(k, JSONObject()
                 .put("card", t.card.toPlainString()).put("pay", t.pay.toPlainString())
                 .put("out", t.out.toPlainString()).put("fees", t.fees.toPlainString())
-                .put("in", t.received.toPlainString()).put("ref", t.refunds.toPlainString()))
+                .put("in", t.received.toPlainString()).put("ref", t.refunds.toPlainString())
+                .put("m", JSONObject().apply { t.merchants.forEach { (k, v) -> put(k, v.toPlainString()) } }))
         }
         return o.toString()
     }
@@ -146,6 +195,9 @@ class Store(context: Context) {
         private const val K_HISTORY = "history"
         private const val K_TOTALS = "totals"
         private const val K_SEEN = "seen"
+        private const val K_LOCK = "lock"
+        private const val K_CATS = "cats"
+        private const val BACKUP_APP = "rasidy"
         private const val MAX_SEEN = 400
         val DEFAULT_HOLD = BigDecimal("40000")
 

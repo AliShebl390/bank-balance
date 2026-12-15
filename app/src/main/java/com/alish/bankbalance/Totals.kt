@@ -6,7 +6,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Money in and out for one month. Kept apart from the history, which only holds 50 entries. */
+/**
+ * Money in and out for one month. Kept apart from the history, which only holds 50 entries.
+ * [merchants]: spending per shop (refunds subtracted), plus [Categories.TRANSFER_KEY] and
+ * [Categories.FEE_KEY]; used for the per-category breakdown.
+ */
 data class MonthTotals(
     val card: BigDecimal = ZERO,
     val pay: BigDecimal = ZERO,
@@ -14,17 +18,27 @@ data class MonthTotals(
     val fees: BigDecimal = ZERO,
     val received: BigDecimal = ZERO,
     val refunds: BigDecimal = ZERO,
+    val merchants: Map<String, BigDecimal> = emptyMap(),
 ) {
     val spent: BigDecimal get() = card.add(pay).add(out).add(fees).subtract(refunds)
 
     fun plus(e: Entry, sign: Int): MonthTotals {
         fun s(v: BigDecimal?) = (v ?: ZERO).let { if (sign < 0) it.negate() else it }
+        fun Map<String, BigDecimal>.add(key: String, v: BigDecimal): Map<String, BigDecimal> {
+            val n = (this[key] ?: ZERO).add(v)
+            return if (n.signum() == 0) this - key else this + (key to n)
+        }
+        val shop = e.note ?: ""
         return when (e.type) {
-            EntryType.CARD -> copy(card = card.add(s(e.amount)))
-            EntryType.PAY -> copy(pay = pay.add(s(e.amount)))
-            EntryType.OUT -> copy(out = out.add(s(e.amount)), fees = fees.add(s(e.fee)))
+            EntryType.CARD -> copy(card = card.add(s(e.amount)), merchants = merchants.add(shop, s(e.amount)))
+            EntryType.PAY -> copy(pay = pay.add(s(e.amount)), merchants = merchants.add(shop, s(e.amount)))
+            EntryType.OUT -> copy(
+                out = out.add(s(e.amount)),
+                fees = fees.add(s(e.fee)),
+                merchants = merchants.add(Categories.TRANSFER_KEY, s(e.amount)).add(Categories.FEE_KEY, s(e.fee)),
+            )
             EntryType.IN -> copy(received = received.add(s(e.amount)))
-            EntryType.REFUND -> copy(refunds = refunds.add(s(e.amount)))
+            EntryType.REFUND -> copy(refunds = refunds.add(s(e.amount)), merchants = merchants.add(shop, s(e.amount).negate()))
             EntryType.MANUAL -> this
         }
     }

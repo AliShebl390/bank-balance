@@ -11,7 +11,16 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.RadioButton
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -65,7 +74,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private lateinit var store: Store
     private var tick by mutableIntStateOf(0)
     private var permAsked by mutableStateOf(false)
@@ -76,6 +85,51 @@ class MainActivity : ComponentActivity() {
         tick++
     }
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
+
+    /** App lock: content stays hidden until fingerprint / screen lock succeeds. */
+    private var unlocked by mutableStateOf(false)
+    /** Set before opening our own pickers or settings, so coming back doesn't ask again. */
+    private var keepUnlocked = false
+
+    /** Shop whose category is being changed (dialog open while not null). */
+    private var editShop by mutableStateOf<String?>(null)
+    /** Backup file picked for restore, waiting for confirmation. */
+    private var pendingRestore by mutableStateOf<Uri?>(null)
+
+    private val exportDoc = registerForActivityResult(CreateDocument("application/json")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val ok = runCatching {
+            contentResolver.openOutputStream(uri, "wt")!!.use { it.write(store.exportJson().toByteArray()) }
+        }.isSuccess
+        toast(if (ok) "اتحفظت النسخة الاحتياطية" else "ماعرفتش أحفظ الملف")
+    }
+
+    private val importDoc = registerForActivityResult(OpenDocument()) { uri -> if (uri != null) pendingRestore = uri }
+
+    private val authenticators = BIOMETRIC_WEAK or DEVICE_CREDENTIAL
+
+    private fun canAuthenticate() =
+        BiometricManager.from(this).canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
+
+    private fun authenticate(title: String, onOk: () -> Unit) {
+        if (!canAuthenticate()) {
+            toast("مفيش بصمة أو قفل شاشة متسجل على الموبايل")
+            return
+        }
+        val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = onOk()
+        })
+        prompt.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle(title).setAllowedAuthenticators(authenticators).build())
+    }
+
+    private fun unlock() {
+        // If the phone has no fingerprint or screen lock any more, don't lock the user out.
+        if (!canAuthenticate()) { unlocked = true; return }
+        authenticate("افتح رصيدي") { unlocked = true }
+    }
+
+    /** Opens one of our own screens (picker, settings) without locking on return. */
+    private fun launchOwn(block: () -> Unit) { keepUnlocked = true; block() }
 
     private fun hasSms(): Boolean = listOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
         .all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
@@ -98,10 +152,22 @@ class MainActivity : ComponentActivity() {
             val scheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             MaterialTheme(colorScheme = scheme) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    Screen(tick)
+                    if (store.lockEnabled && !unlocked) LockScreen() else Screen(tick)
+                    Dialogs()
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        keepUnlocked = false
+        if (store.lockEnabled && !unlocked) unlock()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !keepUnlocked) unlocked = false
     }
 
     override fun onResume() {
@@ -115,11 +181,78 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun openAppInfo() = startActivity(
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
-    )
+    private fun openAppInfo() = launchOwn {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
+    @Composable
+    private fun LockScreen() {
+        Scaffold { pad ->
+            Column(
+                Modifier.fillMaxSize().padding(pad).padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("رصيدي مقفول", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = { unlock() }) { Text("افتح بالبصمة") }
+            }
+        }
+    }
+
+    /** Category picker and restore confirmation; shown over whatever screen is open. */
+    @Composable
+    private fun Dialogs() {
+        editShop?.let { shop ->
+            val current = remember(shop, tick) { Categories.of(shop, store.categoryOverrides()) }
+            AlertDialog(
+                onDismissRequest = { editShop = null },
+                title = { Text(shop) },
+                text = {
+                    Column {
+                        Text("اختار النوع (هيتطبق على كل عمليات المحل ده):", fontSize = 13.sp, color = Color.Gray)
+                        Category.entries.filter { it.pickable }.forEach { c ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    store.setCategory(shop, c)
+                                    editShop = null
+                                },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(selected = c == current, onClick = null)
+                                Text(c.label, Modifier.padding(8.dp))
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { editShop = null }) { Text("قفل") } },
+            )
+        }
+        pendingRestore?.let { uri ->
+            AlertDialog(
+                onDismissRequest = { pendingRestore = null },
+                title = { Text("استرجاع النسخة الاحتياطية") },
+                text = { Text("ده هيمسح كل البيانات اللي على التطبيق دلوقتي ويحط مكانها اللي في الملف. متأكد؟") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingRestore = null
+                        val text = runCatching {
+                            contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
+                        }.getOrNull()
+                        if (text != null && store.importJson(text)) {
+                            BalanceWidget.updateAll(this@MainActivity)
+                            toast("البيانات رجعت")
+                        } else {
+                            toast("الملف ده مش نسخة احتياطية من رصيدي")
+                        }
+                    }) { Text("استرجع") }
+                },
+                dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("إلغاء") } },
+            )
+        }
+    }
 
     private class HoldRow(name: String, amount: String) {
         var name by mutableStateOf(name)
@@ -247,16 +380,56 @@ class MainActivity : ComponentActivity() {
                 if (totals.isEmpty()) {
                     Text("اضغط \"مزامنة من الرسايل\" عشان يتحسب من رسايلك القديمة.", color = Color.Gray)
                 }
+                val overrides = remember(tick) { store.categoryOverrides() }
                 for (key in listOf(thisMonth, lastMonth)) {
                     val t = totals[key] ?: continue
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(Totals.monthName(key), fontWeight = FontWeight.Bold)
                         Text("صرفت ${Money.full(t.spent)} · دخلك ${Money.full(t.received)}", fontSize = 15.sp)
-                        Text(
-                            "بالكارت ${Money.full(t.card)} · دفع لحظي ${Money.full(t.pay)} · " +
-                                "تحويلات ${Money.full(t.out)} · رسوم ${Money.full(t.fees)} · استرداد ${Money.full(t.refunds)}",
-                            fontSize = 13.sp, color = Color.Gray,
-                        )
+                        val groups = Categories.breakdown(t, overrides)
+                        for (g in groups) CategoryRow(key, g)
+                        // Spending saved before version 1.4 has no shop names: say how to split it.
+                        val rest = t.spent.subtract(groups.fold(BigDecimal.ZERO) { s, g -> s.add(g.total) })
+                        if (rest > BigDecimal("0.01")) {
+                            Text(
+                                "${Money.full(rest)} مش متقسمة لأنواع (من قبل التحديث). اضغط \"مزامنة من الرسايل\" عشان تتقسم.",
+                                fontSize = 12.sp, color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+                if (totals.isNotEmpty()) {
+                    Text("اضغط على أي نوع عشان تشوف المحلات، وعلى المحل عشان تغيّر نوعه.", fontSize = 12.sp, color = Color.Gray)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun CategoryRow(month: String, g: Categories.Group) {
+        var open by remember(month, g.category) { mutableStateOf(false) }
+        Column {
+            Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 4.dp)) {
+                Text((if (open) "▾ " else "▸ ") + g.category.label, modifier = Modifier.weight(1f))
+                Text(Money.full(g.total), fontWeight = FontWeight.Bold)
+            }
+            if (open) {
+                for ((shop, amount) in g.merchants) {
+                    if (amount.signum() == 0) continue
+                    val named = shop.isNotBlank() && !shop.startsWith("__")
+                    val name = when {
+                        shop == Categories.TRANSFER_KEY -> "تحويلات إنستاباي"
+                        shop == Categories.FEE_KEY -> "رسوم التحويل"
+                        shop.isBlank() -> "من غير اسم محل"
+                        else -> shop
+                    }
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .then(if (named) Modifier.clickable { editShop = shop } else Modifier)
+                            .padding(start = 20.dp, top = 2.dp, bottom = 2.dp),
+                    ) {
+                        Text(name, fontSize = 13.sp, color = if (named) MaterialTheme.colorScheme.primary else Color.Gray, modifier = Modifier.weight(1f))
+                        Text(Money.full(amount), fontSize = 13.sp, color = Color.Gray)
                     }
                 }
             }
@@ -333,6 +506,39 @@ class MainActivity : ComponentActivity() {
                         BalanceWidget.updateAll(this@MainActivity)
                     })
                 }
+
+                HorizontalDivider()
+                val lock = remember(tick) { store.lockEnabled }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("قفل التطبيق بالبصمة")
+                        Text("التطبيق مش هيفتح غير ببصمتك أو قفل الشاشة", fontSize = 12.sp, color = Color.Gray)
+                    }
+                    Switch(checked = lock, onCheckedChange = { on ->
+                        // Confirm it works before turning it on (or off), so nobody gets locked out.
+                        authenticate(if (on) "تأكيد تشغيل القفل" else "تأكيد إلغاء القفل") {
+                            store.lockEnabled = on
+                            unlocked = true
+                        }
+                    })
+                }
+
+                HorizontalDivider()
+                Text("نسخة احتياطية", fontWeight = FontWeight.Bold)
+                Text(
+                    "بتحفظ الرصيد والحجوزات والسجل وملخص الشهور والإعدادات في ملف على الموبايل. " +
+                        "احتفظ بالملف في مكان آمن، لأن فيه رصيدك.",
+                    fontSize = 12.sp, color = Color.Gray,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                        launchOwn { exportDoc.launch("rasidy-backup-$day.json") }
+                    }) { Text("حفظ نسخة") }
+                    OutlinedButton(onClick = {
+                        launchOwn { importDoc.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
+                    }) { Text("استرجاع نسخة") }
+                }
             }
         }
     }
@@ -396,10 +602,12 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun HistoryRow(e: Entry) {
-        Column {
+        val shop = e.note?.takeIf { it.isNotBlank() }
+        val category = remember(shop, tick) { shop?.let { Categories.of(it, store.categoryOverrides()) } }
+        Column(if (shop != null) Modifier.clickable { editShop = shop } else Modifier) {
             Row(Modifier.fillMaxWidth()) {
                 Text(
-                    e.type.label + (e.note?.let { " · $it" } ?: ""),
+                    e.type.label + (shop?.let { " · $it" } ?: ""),
                     fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
                 )
                 Text(Money.time(e.time), fontSize = 12.sp, color = Color.Gray)
@@ -410,6 +618,7 @@ class MainActivity : ComponentActivity() {
                 add(e.balanceAfter?.let { "الرصيد بعدها ${Money.full(it)}" } ?: "الرصيد مش معروف لسه")
             }
             Text(parts.joinToString(" · "), fontSize = 14.sp)
+            category?.let { Text("النوع: ${it.label}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary) }
             e.diff?.let {
                 Text(
                     "فرق ${Money.full(it)} عن حساب التطبيق (رسالة فاتت أو رسوم مش محسوبة) — الرصيد اتصلح",
