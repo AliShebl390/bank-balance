@@ -15,16 +15,19 @@ object BankSms {
         val key = Store.keyOf(sender!!, body, time)
         val before: java.math.BigDecimal?
         val after: java.math.BigDecimal?
+        var entry: Entry? = null
         synchronized(lock) {
             val store = Store(context)
             if (key in store.seen()) return false
             before = store.available()
             val ledger = store.ledger().apply(parsed, time)
             store.save(ledger, listOf(key), totals = Totals.add(store.totals(), ledger.history.first()))
+            entry = ledger.history.first()
             after = store.available()
         }
         BalanceWidget.updateAll(context)
         Alerts.check(context, before, after)
+        entry?.let { Alerts.afterSms(context, it) }
         return true
     }
 

@@ -59,6 +59,16 @@ class Store(context: Context) {
 
     val lastUpdate: Long get() = prefs.getLong(K_UPDATED, 0L)
 
+    /** Notification with what's left after every bank SMS. On by default. */
+    var notifyEachSms: Boolean
+        get() = prefs.getBoolean(K_NOTIFY_SMS, true)
+        set(v) { prefs.edit().putBoolean(K_NOTIFY_SMS, v).commit() }
+
+    /** Low-balance notification on/off (the limit itself is [alertBelow]). */
+    var alertEnabled: Boolean
+        get() = prefs.getBoolean(K_ALERT_ON, true)
+        set(v) { prefs.edit().putBoolean(K_ALERT_ON, v).commit() }
+
     /** Ask for fingerprint / screen lock when opening the app. */
     var lockEnabled: Boolean
         get() = prefs.getBoolean(K_LOCK, false)
@@ -196,6 +206,8 @@ class Store(context: Context) {
         private const val K_TOTALS = "totals"
         private const val K_SEEN = "seen"
         private const val K_LOCK = "lock"
+        private const val K_NOTIFY_SMS = "notify_sms"
+        private const val K_ALERT_ON = "alert_on"
         private const val K_CATS = "cats"
         private const val BACKUP_APP = "rasidy"
         private const val MAX_SEEN = 400

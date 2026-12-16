@@ -82,6 +82,7 @@ class MainActivity : FragmentActivity() {
 
     private val askSms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         permAsked = true
+        if (store.notifyEachSms) requestNotifyIfNeeded()
         tick++
     }
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
@@ -147,7 +148,8 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         store = Store(this)
         store.prefs.registerOnSharedPreferenceChangeListener(listener)
-        if (!hasSms()) requestSms()
+        // One permission dialog at a time: notifications are asked after the SMS answer.
+        if (!hasSms()) requestSms() else if (store.notifyEachSms) requestNotifyIfNeeded()
         setContent {
             val scheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             MaterialTheme(colorScheme = scheme) {
@@ -496,6 +498,28 @@ class MainActivity : FragmentActivity() {
                 }, modifier = Modifier.fillMaxWidth()) { Text("حفظ") }
 
                 HorizontalDivider()
+                Text("الإشعارات", fontWeight = FontWeight.Bold)
+                val notifySms = remember(tick) { store.notifyEachSms }
+                SwitchRow(
+                    "إشعار بالمتبقي بعد كل رسالة",
+                    "أول ما رسالة البنك توصل، يجيلك إشعار بالمتاح بعد الحجز",
+                    notifySms,
+                ) { on ->
+                    store.notifyEachSms = on
+                    if (on) requestNotifyIfNeeded()
+                }
+                val alertOn = remember(tick) { store.alertEnabled }
+                SwitchRow(
+                    "تنبيه لو المتاح نزل",
+                    store.alertBelow?.let { "لما المتاح بعد الحجز ينزل تحت ${Money.short(it)}" }
+                        ?: "اكتب المبلغ فوق في \"نبهني لو المتاح نزل تحت\" واضغط حفظ",
+                    alertOn,
+                ) { on ->
+                    store.alertEnabled = on
+                    if (on) requestNotifyIfNeeded()
+                }
+
+                HorizontalDivider()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("إخفاء الرقم في الويدجت")
@@ -540,6 +564,17 @@ class MainActivity : FragmentActivity() {
                     }) { Text("استرجاع نسخة") }
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun SwitchRow(title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title)
+                Text(hint, fontSize = 12.sp, color = Color.Gray)
+            }
+            Switch(checked = checked, onCheckedChange = onChange)
         }
     }
 
