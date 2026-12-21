@@ -267,6 +267,7 @@ class MainActivity : FragmentActivity() {
         val hold = remember(tick) { store.hold }
         val granted = remember(tick) { hasSms() }
         val totals = remember(tick) { store.totals() }
+        val pending = remember(tick) { store.pendingRemits() }
         var message by remember { mutableStateOf<String?>(null) }
         var syncing by remember { mutableStateOf(false) }
         var samples by remember { mutableStateOf<List<Samples.Sample>?>(null) }
@@ -282,6 +283,8 @@ class MainActivity : FragmentActivity() {
                 item { Text("رصيدي", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
 
                 item { Summary(ledger, hold) }
+
+                if (pending.isNotEmpty()) item { PendingRemits(pending) }
 
                 if (!granted) item { PermissionNote(permAsked) }
 
@@ -519,6 +522,48 @@ class MainActivity : FragmentActivity() {
                     if (on) requestNotifyIfNeeded()
                 }
 
+                val readTap = remember(tick) { store.readTaptap }
+                val access = remember(tick) { Remittances.hasAccess(this@MainActivity) }
+                SwitchRow(
+                    "مبلغ الحوالة من Taptap Send",
+                    if (readTap && !access) "محتاج إذن \"الوصول للإشعارات\": اضغط الزرار تحت"
+                    else "لما توصل حوالة من غير مبلغ، ياخد المبلغ من إشعار Taptap Send بتاع التسليم",
+                    readTap,
+                ) { on ->
+                    store.readTaptap = on
+                    if (on && !Remittances.hasAccess(this@MainActivity)) openListenerSettings()
+                }
+                if (readTap && !access) {
+                    OutlinedButton(onClick = { openListenerSettings() }, modifier = Modifier.fillMaxWidth()) {
+                        Text("افتح إذن الوصول للإشعارات")
+                    }
+                    Text(
+                        "شغّل \"رصيدي\" هناك. التطبيق بيبص على إشعارات Taptap Send بس، وبياخد منها المبلغ وبس. " +
+                            "لو الإذن مقفول: معلومات التطبيق ← ⋮ ← السماح بالإعدادات المقيدة.",
+                        fontSize = 12.sp, color = Color.Gray,
+                    )
+                }
+                val askRemit = remember(tick) { store.askRemit }
+                val askMin = remember(tick) { store.askAfterMin }
+                SwitchRow(
+                    "اسألني عن مبلغ الحوالة",
+                    "لو المبلغ مااتعرفش في $askMin ${if (askMin in 3..10) "دقايق" else "دقيقة"}، يجيلك إشعار تكتب فيه المبلغ",
+                    askRemit,
+                ) { on ->
+                    store.askRemit = on
+                    if (on) requestNotifyIfNeeded()
+                }
+                if (askRemit) {
+                    var minText by remember { mutableStateOf(askMin.toString()) }
+                    NumberField(minText, { v ->
+                        minText = v
+                        SmsParser.parseNumber(v)?.toInt()?.takeIf { it in 1..120 }?.let {
+                            store.askAfterMin = it
+                            Remittances.scheduleCheck(this@MainActivity)
+                        }
+                    }, "يستنى كام دقيقة قبل ما يسألك (من 1 لـ 120)", KeyboardType.Number)
+                }
+
                 HorizontalDivider()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -565,6 +610,48 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    /** Remittances still without an amount: type it here if the notification is gone. */
+    @Composable
+    private fun PendingRemits(list: List<PendingRemit>) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("حوالات مستنية المبلغ", fontWeight = FontWeight.Bold)
+                Text(
+                    "البنك ماكتبش المبلغ في الرسالة. لو Taptap Send بعت إشعار التسليم هيتسجل لوحده، أو اكتبه هنا.",
+                    fontSize = 12.sp, color = Color.Gray,
+                )
+                for (p in list) {
+                    var amount by remember(p.key) { mutableStateOf("") }
+                    HorizontalDivider()
+                    Text("حوالة ${Money.time(p.time)}")
+                    NumberField(amount, { amount = it }, "المبلغ بالجنيه")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            val v = SmsParser.parseNumber(amount)?.takeIf { it.signum() > 0 }
+                            if (v == null) toast("اكتب المبلغ بالأرقام")
+                            else if (Remittances.resolveKey(this@MainActivity, p.key, v)) toast("اتسجلت الحوالة")
+                        }) { Text("سجّل") }
+                        TextButton(onClick = { Remittances.dismiss(this@MainActivity, p.key) }) { Text("مش حوالة بالجنيه") }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openListenerSettings() = launchOwn {
+        val detail = if (Build.VERSION.SDK_INT >= 30) {
+            Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                android.provider.Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                android.content.ComponentName(this, Remittances.TaptapListener::class.java).flattenToString(),
+            )
+        } else null
+        val general = Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        runCatching { startActivity(detail ?: general) }.onFailure { runCatching { startActivity(general) } }
     }
 
     @Composable

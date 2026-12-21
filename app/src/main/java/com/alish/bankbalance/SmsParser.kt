@@ -22,6 +22,9 @@ sealed class Parsed {
     /** Money received: no balance in the message, no fee. */
     data class TransferIn(val amount: BigDecimal) : Parsed()
 
+    /** Remittance ("حوالة") into the account. The amount may come from the SMS, Taptap Send or the user. */
+    data class Remittance(val amount: BigDecimal) : Parsed()
+
     /** Money returned (card refund or instant-payment refund). */
     data class Refund(val amount: BigDecimal, val merchant: String? = null) : Parsed()
 }
@@ -33,6 +36,7 @@ object SmsParser {
     private val MABLAGH = Regex("""مبلغ\s*([\d.]+)""")
     private val EGP_AMOUNT = Regex("""([\d.]+)\s*(?:EGP|جم|جنيه)""")
     private val ADDED = Regex("""تم\s+[إا]ضاف[ةه]|[أا]ضيف\s+لحسابكم""")
+    private val REMIT = Regex("""حوال[ةه]""")
     private val THOUSANDS = Regex("""(?<=\d)[,٬](?=\d)""")
     private val MONEY_HINT = Regex("""مبلغ|EGP|جم|USD|المتاح""")
     private val AT_MERCHANT = Regex("""عند\s+(.+?)\s+(?:يوم|الساعة|الساعه|مرجع|رقم)""")
@@ -92,10 +96,34 @@ object SmsParser {
             return number(MABLAGH, text)?.let { Parsed.PaymentOut(it, merchant(AT_MERCHANT, text)) }
         }
         if (ADDED.containsMatchIn(text)) {
-            // Some "added" messages carry no amount: nothing to do with those.
-            return (number(BI_AMOUNT, text) ?: number(EGP_AMOUNT, text))?.let { Parsed.TransferIn(it) }
+            // A remittance without an amount is handled apart: see [isRemittanceWithoutAmount].
+            val amount = number(BI_AMOUNT, text) ?: number(EGP_AMOUNT, text) ?: return null
+            return if (REMIT.containsMatchIn(text)) Parsed.Remittance(amount) else Parsed.TransferIn(amount)
         }
         return null
+    }
+
+    /** "اضيف لحسابكم حوالة رقم …" with no amount: the amount has to come from Taptap Send or the user. */
+    fun isRemittanceWithoutAmount(raw: String): Boolean {
+        if (isKnownIgnored(raw)) return false
+        val text = normalize(raw)
+        return ADDED.containsMatchIn(text) && REMIT.containsMatchIn(text) && !text.contains("المتاح") &&
+            number(BI_AMOUNT, text) == null && number(EGP_AMOUNT, text) == null
+    }
+
+    private val TAPTAP_AMOUNT = Regex("""(?:EGP|E£)\s*([\d.]+)|([\d.]+)\s*(?:EGP|جنيه|ج\.م)""", RegexOption.IGNORE_CASE)
+    private val TAPTAP_DONE = Regex("""deliver|receiv|وصل|استلم|تسليم|استلام|اتسلم""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Amount in EGP from a Taptap Send "transfer delivered" notification
+     * ("… has received your transfer of EGP 7,350.00."). Null for any other notification.
+     */
+    fun taptapAmount(raw: String): BigDecimal? {
+        val text = normalize(raw)
+        if (!TAPTAP_DONE.containsMatchIn(text)) return null
+        val m = TAPTAP_AMOUNT.find(text) ?: return null
+        val v = (m.groupValues[1].ifEmpty { m.groupValues[2] }).trim('.').toBigDecimalOrNull() ?: return null
+        return v.takeIf { it.signum() > 0 }
     }
 
     /** 0.1% of the amount, at least 0.50 and at most 20.00, rounded to 2 decimals. */

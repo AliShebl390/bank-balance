@@ -8,6 +8,7 @@ enum class EntryType(val label: String) {
     CARD("بطاقة"),
     PAY("دفع لحظي"),
     REFUND("استرداد"),
+    REMIT("حوالة"),
     MANUAL("تعديل يدوي"),
 }
 
@@ -36,6 +37,13 @@ data class Ledger(val balance: BigDecimal?, val history: List<Entry>) {
     fun setManual(value: BigDecimal, time: Long): Ledger =
         push(Entry(time, EntryType.MANUAL, null, null, balance, value))
 
+    /**
+     * A remittance whose amount was learned after a card message already brought the real
+     * balance (which includes it): goes into history and totals, the balance stays as it is.
+     */
+    fun recordOnly(amount: BigDecimal, time: Long): Ledger =
+        push(Entry(time, EntryType.REMIT, amount, null, balance, balance, note = null))
+
     fun undo(): Ledger {
         val last = history.firstOrNull() ?: return this
         val restored = if (last.balanceAfter != null) last.balanceBefore else balance
@@ -62,6 +70,7 @@ data class Ledger(val balance: BigDecimal?, val history: List<Entry>) {
             is Parsed.PaymentOut -> Entry(time, EntryType.PAY, p.amount, null, b, b?.subtract(p.amount), p.merchant)
             is Parsed.TransferIn -> Entry(time, EntryType.IN, p.amount, null, b, b?.add(p.amount))
             is Parsed.Refund -> Entry(time, EntryType.REFUND, p.amount, null, b, b?.add(p.amount), p.merchant)
+            is Parsed.Remittance -> Entry(time, EntryType.REMIT, p.amount, null, b, b?.add(p.amount))
         }
     }
 }

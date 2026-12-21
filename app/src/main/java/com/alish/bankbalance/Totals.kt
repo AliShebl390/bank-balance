@@ -37,7 +37,7 @@ data class MonthTotals(
                 fees = fees.add(s(e.fee)),
                 merchants = merchants.add(Categories.TRANSFER_KEY, s(e.amount)).add(Categories.FEE_KEY, s(e.fee)),
             )
-            EntryType.IN -> copy(received = received.add(s(e.amount)))
+            EntryType.IN, EntryType.REMIT -> copy(received = received.add(s(e.amount)))
             EntryType.REFUND -> copy(refunds = refunds.add(s(e.amount)), merchants = merchants.add(shop, s(e.amount).negate()))
             EntryType.MANUAL -> this
         }

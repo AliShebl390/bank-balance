@@ -39,7 +39,7 @@ class MoreMessagesTest {
     @Test fun remittanceWithoutAmountIgnored() = assertNull(SmsParser.parse("اضيف لحسابكم حوالة رقم 123456"))
 
     @Test fun remittanceWithAmountAdded() = assertEquals(
-        Parsed.TransferIn(bd("2500.00")),
+        Parsed.Remittance(bd("2500.00")),
         SmsParser.parse("اضيف لحسابكم حوالة رقم 123456 بمبلغ 2,500.00 جم"),
     )
 

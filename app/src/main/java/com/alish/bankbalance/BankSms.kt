@@ -4,13 +4,17 @@ import android.content.Context
 import android.provider.Telephony
 
 object BankSms {
-    private val lock = Any()
+    val lock = Any()
 
     private data class Msg(val sender: String, val body: String, val time: Long)
 
     /** Handles one complete (already joined) SMS. Returns true if it changed anything. */
     fun handle(context: Context, sender: String?, body: String, time: Long): Boolean {
         if (!SmsParser.isBankSender(sender)) return false
+        if (SmsParser.isRemittanceWithoutAmount(body)) {
+            Remittances.onSms(context, Remittances.keyOf(body), time)
+            return true
+        }
         val parsed = SmsParser.parse(body) ?: return false
         val key = Store.keyOf(sender!!, body, time)
         val before: java.math.BigDecimal?
@@ -23,6 +27,7 @@ object BankSms {
             val ledger = store.ledger().apply(parsed, time)
             store.save(ledger, listOf(key), totals = Totals.add(store.totals(), ledger.history.first()))
             entry = ledger.history.first()
+            if (parsed is Parsed.Card) Remittances.absorbBefore(store, time)
             after = store.available()
         }
         BalanceWidget.updateAll(context)
@@ -60,7 +65,12 @@ object BankSms {
      * Monthly totals are rebuilt from every bank message in the inbox.
      */
     fun sync(context: Context): SyncResult {
-        val parsed = readInbox(context, newestFirst = false).map { it to SmsParser.parse(it.body) }
+        val known = Store(context).remitAmounts()
+        val parsed = readInbox(context, newestFirst = false).map { m ->
+            m to (SmsParser.parse(m.body) ?: if (SmsParser.isRemittanceWithoutAmount(m.body)) {
+                known[Remittances.keyOf(m.body)]?.let { Parsed.Remittance(it) }
+            } else null)
+        }
         val start = parsed.indexOfLast { it.second is Parsed.Card }
         if (start < 0) return SyncResult.NoBalanceMessage
 
@@ -74,7 +84,13 @@ object BankSms {
             ledger = ledger.apply(p, m.time)
             keys += Store.keyOf(m.sender, m.body, m.time)
         }
-        synchronized(lock) { Store(context).save(ledger, keys, replaceSeen = true, totals = totals) }
+        synchronized(lock) {
+            val store = Store(context)
+            // Keep the keys of remittances still waiting, so the same SMS isn't taken again.
+            val waiting = store.pendingRemits().map { it.key }
+            store.save(ledger, keys + waiting, replaceSeen = true, totals = totals)
+            Remittances.absorbBefore(store, parsed[start].first.time)
+        }
         BalanceWidget.updateAll(context)
         return SyncResult.Done(keys.size)
     }

@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- "Ask for the remittance amount" exactly 10 minutes after the SMS (inexact alarms can drift to 17+). -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <!-- Never online: drop INTERNET even if a library asks for it. -->
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
 
@@ -35,6 +38,20 @@
                 <action android:name="android.provider.Telephony.SMS_RECEIVED" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".Remittances$RemitReceiver"
+            android:exported="false" />
+
+        <service
+            android:name=".Remittances$TaptapListener"
+            android:exported="true"
+            android:label="رصيدي: مبلغ حوالات Taptap Send"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <receiver
             android:name=".BalanceWidget"

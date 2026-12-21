@@ -11,6 +11,17 @@ import java.security.MessageDigest
 data class Hold(val name: String, val amount: BigDecimal)
 
 /**
+ * A remittance SMS that came without an amount, waiting for Taptap Send or the user.
+ * [absorbed]: a later card message already brought the real balance (which includes it),
+ * so when the amount arrives it is only recorded, the balance is not changed again.
+ * [asked]: the "how much was it?" notification was already shown.
+ */
+data class PendingRemit(val time: Long, val key: String, val absorbed: Boolean = false, val asked: Boolean = false)
+
+/** An amount read from a Taptap Send notification, not matched to a bank SMS yet. */
+data class TapAmount(val time: Long, val amount: BigDecimal, val id: String)
+
+/**
  * Saved state: balance, holds, settings, history, monthly totals and short hashes of handled
  * messages (so the same SMS is never counted twice). No message text is stored.
  */
@@ -68,6 +79,68 @@ class Store(context: Context) {
     var alertEnabled: Boolean
         get() = prefs.getBoolean(K_ALERT_ON, true)
         set(v) { prefs.edit().putBoolean(K_ALERT_ON, v).commit() }
+
+    /** Read the amount of a remittance from Taptap Send's notification. */
+    var readTaptap: Boolean
+        get() = prefs.getBoolean(K_TAPTAP, true)
+        set(v) { prefs.edit().putBoolean(K_TAPTAP, v).commit() }
+
+    /** Ask by notification for the amount if it isn't known 10 minutes after the SMS. */
+    var askRemit: Boolean
+        get() = prefs.getBoolean(K_ASK_REMIT, true)
+        set(v) { prefs.edit().putBoolean(K_ASK_REMIT, v).commit() }
+
+    /** Minutes to wait for Taptap Send before asking (1–120). Starts at 1 for trying it out. */
+    var askAfterMin: Int
+        get() = prefs.getInt(K_ASK_MIN, 1).coerceIn(1, 120)
+        set(v) { prefs.edit().putInt(K_ASK_MIN, v.coerceIn(1, 120)).commit() }
+
+    fun pendingRemits(): List<PendingRemit> {
+        val arr = JSONArray(prefs.getString(K_PENDING, "[]"))
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            PendingRemit(o.getLong("t"), o.getString("k"), o.optBoolean("ab"), o.optBoolean("as"))
+        }
+    }
+
+    fun setPendingRemits(list: List<PendingRemit>) {
+        val arr = JSONArray()
+        list.takeLast(20).forEach { arr.put(JSONObject().put("t", it.time).put("k", it.key).put("ab", it.absorbed).put("as", it.asked)) }
+        prefs.edit().putString(K_PENDING, arr.toString()).commit()
+    }
+
+    fun tapAmounts(): List<TapAmount> {
+        val arr = JSONArray(prefs.getString(K_TAPS, "[]"))
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.getJSONObject(i)
+            o.getString("a").toBigDecimalOrNull()?.let { TapAmount(o.getLong("t"), it, o.getString("i")) }
+        }
+    }
+
+    fun setTapAmounts(list: List<TapAmount>) {
+        val arr = JSONArray()
+        list.takeLast(20).forEach { arr.put(JSONObject().put("t", it.time).put("a", it.amount.toPlainString()).put("i", it.id)) }
+        prefs.edit().putString(K_TAPS, arr.toString()).commit()
+    }
+
+    /** Amounts learned for remittance SMS (by message key), so "sync" can use them again. */
+    fun remitAmounts(): Map<String, BigDecimal> {
+        val o = JSONObject(prefs.getString(K_REMIT_AMOUNTS, "{}"))
+        return o.keys().asSequence().mapNotNull { k -> o.getString(k).toBigDecimalOrNull()?.let { k to it } }.toMap()
+    }
+
+    fun setRemitAmount(key: String, amount: BigDecimal) {
+        val o = JSONObject(prefs.getString(K_REMIT_AMOUNTS, "{}"))
+        o.put(key, amount.toPlainString())
+        val keys = o.keys().asSequence().toList()
+        keys.take((keys.size - 100).coerceAtLeast(0)).forEach { o.remove(it) }
+        prefs.edit().putString(K_REMIT_AMOUNTS, o.toString()).commit()
+    }
+
+    /** Remembers a handled message without changing the balance. */
+    fun markSeen(key: String) {
+        prefs.edit().putString(K_SEEN, JSONArray((seen() + key).takeLast(MAX_SEEN)).toString()).commit()
+    }
 
     /** Ask for fingerprint / screen lock when opening the app. */
     var lockEnabled: Boolean
@@ -209,6 +282,12 @@ class Store(context: Context) {
         private const val K_NOTIFY_SMS = "notify_sms"
         private const val K_ALERT_ON = "alert_on"
         private const val K_CATS = "cats"
+        private const val K_TAPTAP = "read_taptap"
+        private const val K_ASK_REMIT = "ask_remit"
+        private const val K_PENDING = "pending_remits"
+        private const val K_TAPS = "taptap_amounts"
+        private const val K_REMIT_AMOUNTS = "remit_amounts"
+        private const val K_ASK_MIN = "ask_after_min"
         private const val BACKUP_APP = "rasidy"
         private const val MAX_SEEN = 400
         val DEFAULT_HOLD = BigDecimal("40000")
